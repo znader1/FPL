@@ -555,6 +555,11 @@ CHIP_BENCH_START_SHARE = 0.85  # [untested]
 CHIP_XI_START_SHARE = 0.70  # [untested] default when a preset gives no xi_start_share
 # DC-midfielder bench role: P(reaching rules.OUTPUT_DC_THRESHOLD) per game.
 CHIP_BENCH_MID_DC_PROB = 0.5  # [untested]
+# Bench keeper choice among the cheapest playing keepers: "xpts" = the one who adds
+# most over the horizon as a rotation partner (sum over GWs of the better keeper's
+# xPts); "home_away" = the legacy count of weeks at home while the starter is away
+# (GW13 2026-27: it took Rushworth 14.2 xPts/5GW over Kinsky 19.1 at the same price).
+CHIP_BENCH_GK_MODE = "xpts"  # [untested]
 CHIP_BENCH_GK_ROTATION_PRICE_SLACK = 0.5  # [untested] £m above the cheapest playing keeper the bench may spend for a home/away rotation partner
 CHIP_BENCH_MID_DC_MIN_PROB = 0.25  # [untested] below this a MID is not a DC body; bench falls back to the cheapest
 # Same-team defensive correlation (spec 4.5). GK counts as DEF for the cap;
@@ -569,14 +574,14 @@ CHIP_WILDCARD_MIN_TEAM_MATCHES = 8  # [untested]
 # Trend (spec 4.3): slope of per-90 xGI (attackers) / xGC + DC rate (defence).
 CHIP_WILDCARD_TREND_WINDOW = 6  # [untested]
 CHIP_WILDCARD_TREND_CLIP = 0.5  # [untested]
-CHIP_WILDCARD_TREND_WEIGHT = 1.0  # [untested]
+CHIP_WILDCARD_TREND_WEIGHT = 0.0  # [untested] was 1.0 until 2026-11-29: an add-on in arbitrary units on top of xPts, never shown to add real points; off until the variant replay (scripts/wildcard_variant_replay.py) says otherwise
 CHIP_WILDCARD_TREND_SHRINK_GAMES = 6.0  # [untested]
 # Injury prior (spec 4.6) from the status-history CSV the refresh appends.
 CHIP_WILDCARD_INJURY_PRIOR_WEIGHT = 1.0  # [untested]
 CHIP_WILDCARD_INJURY_PRIOR_SHRINK_GWS = 6.0  # [untested]
 CHIP_WILDCARD_STATUS_HISTORY_PATH = "data/processed/fpl/status_history.csv"  # [operational]
 # Position-aware upside (spec 4.7): ep_goals + ep_assists + ep_dc + ep_saves.
-CHIP_WILDCARD_UPSIDE_WEIGHT = 0.3  # [untested]
+CHIP_WILDCARD_UPSIDE_WEIGHT = 0.0  # [untested] was 0.3 until 2026-11-29: goals, assists, DC and saves are already inside xPts, so this counted them twice
 # "Premium" for the preset counts: price >= CHIP_WILDCARD_PREMIUM_CAPTAIN_PRICE_FLOOR,
 # OR among the TOP_N most expensive available attackers when fewer than the
 # preset needs clear the absolute floor (a thin premium market must not make
@@ -589,9 +594,16 @@ CHIP_WILDCARD_GEM_MIN_XI = 6  # [untested]
 # `max_per_team` applies to elite clubs (top CHIP_WILDCARD_ELITE_DEF_RANK defence
 # or top CHIP_WILDCARD_ELITE_ATT_RANK attack); `max_per_team_other` to the rest.
 # soft term: `ownership_weight` (score per ownership point, template
-# protection — 0.03 x 55% owned = +1.65 over the horizon). 0 for gems. `formation`
+# protection — 0.03 x 55% owned = +1.65 over the horizon). 0 everywhere since
+# 2026-11-29 (was 0.02 / 0.03 / 0): popularity is not points. `formation`
 # is the DEF/MID/FWD shape of the XI pick (plus one GK); the bench completes
 # the 15 to 2/5/5/3.
+# Free formation: build each preset under every shape below and keep the best
+# objective, instead of only the preset's own `formation`. Off: it multiplies the
+# build time (a chip plan already takes minutes on the shared vCPU) and leans on
+# the defender projections; turn on after the variant replay and a timing check.
+CHIP_WILDCARD_FREE_FORMATION = False  # [flag]
+CHIP_WILDCARD_FORMATIONS = [(3, 4, 3), (3, 5, 2), (4, 3, 3), (4, 4, 2), (4, 5, 1), (5, 2, 3), (5, 3, 2), (5, 4, 1)]  # [operational]
 CHIP_WILDCARD_PRESET_ORDER = ["aggressive", "balanced", "gems"]  # [operational]
 CHIP_WILDCARD_PRESETS = {
     "aggressive": {
@@ -600,7 +612,7 @@ CHIP_WILDCARD_PRESETS = {
         "bench_mode": "enablers", "bench_budget_max_m": 17.0, "gem_min_xi": 0,
         "max_def_per_team": 2, "max_per_team": 3, "max_per_team_other": 2,
         "captaincy_mult": 1.5, "trend_mult": 1.0, "xi_start_share": 0.70,
-        "ownership_weight": 0.02, "formation": (3, 5, 2),
+        "ownership_weight": 0.0, "formation": (3, 5, 2),
     },
     "balanced": {
         "label": "Balanced",
@@ -608,7 +620,7 @@ CHIP_WILDCARD_PRESETS = {
         "bench_mode": "roles", "bench_budget_max_m": 17.5, "gem_min_xi": 0,
         "max_def_per_team": 2, "max_per_team": 3, "max_per_team_other": 2,
         "captaincy_mult": 1.0, "trend_mult": 1.0, "xi_start_share": 0.80,
-        "ownership_weight": 0.03, "formation": (3, 4, 3),
+        "ownership_weight": 0.0, "formation": (3, 4, 3),
     },
     "gems": {
         "label": "Gems",

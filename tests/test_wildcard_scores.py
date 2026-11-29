@@ -30,7 +30,8 @@ def test_wildcard_score_has_no_form_or_ownership_terms():
         assert col in out.columns, col
 
 
-def test_defender_gets_upside_from_dc_and_goals():
+def test_defender_gets_upside_from_dc_and_goals(monkeypatch):
+    monkeypatch.setattr(config, "CHIP_WILDCARD_UPSIDE_WEIGHT", 0.3)
     out = projections.add_wildcard_scores(_proj(), gw_start=8, horizon_gws=2).set_index("id")
     expected = config.CHIP_WILDCARD_UPSIDE_WEIGHT * (0.2 + 0.1 + 1.2 + 0.0)
     assert abs(float(out.loc[2, "wildcard_upside"]) - expected) < 1e-6
@@ -58,13 +59,15 @@ def test_captaincy_bonus_has_no_form_term():
     assert float(a.loc[1, "wildcard_captaincy_bonus"]) == float(b.loc[1, "wildcard_captaincy_bonus"])
 
 
-def test_trend_scaled_by_preset_mult():
+def test_trend_scaled_by_preset_mult(monkeypatch):
+    monkeypatch.setattr(config, "CHIP_WILDCARD_TREND_WEIGHT", 1.0)
     df = _proj()
     df.loc[df["id"] == 2, "wildcard_trend"] = 0.4
     plain = projections.add_wildcard_scores(df, gw_start=8, horizon_gws=2).set_index("id")
     gems = projections.add_wildcard_scores(
         df, gw_start=8, horizon_gws=2, preset=config.CHIP_WILDCARD_PRESETS["gems"]
     ).set_index("id")
+    assert float(plain.loc[2, "wildcard_trend_term"]) > 0
     assert abs(float(gems.loc[2, "wildcard_trend_term"]) - 2.0 * float(plain.loc[2, "wildcard_trend_term"])) < 1e-9
 
 
@@ -110,13 +113,13 @@ def _twins():
 
 
 def test_ownership_term_is_a_preset_weight():
-    # Balanced/aggressive carry a small template-protection term; gems and the
-    # legacy (no preset) path carry none.
-    bal = projections.add_wildcard_scores(_twins(), gw_start=8, horizon_gws=2, preset=config.CHIP_WILDCARD_PRESETS["balanced"]).set_index("id")
+    # A preset may carry a small template-protection term; gems and the legacy
+    # (no preset) path carry none. (No shipped preset uses it since 2026-11-29.)
+    template = dict(config.CHIP_WILDCARD_PRESETS["balanced"], ownership_weight=0.03)
+    bal = projections.add_wildcard_scores(_twins(), gw_start=8, horizon_gws=2, preset=template).set_index("id")
     gems = projections.add_wildcard_scores(_twins(), gw_start=8, horizon_gws=2, preset=config.CHIP_WILDCARD_PRESETS["gems"]).set_index("id")
     legacy = projections.add_wildcard_scores(_twins(), gw_start=8, horizon_gws=2).set_index("id")
-    w = float(config.CHIP_WILDCARD_PRESETS["balanced"]["ownership_weight"])
-    assert w > 0
+    w = float(template["ownership_weight"])
     assert abs(float(bal.loc[4, "wildcard_ownership_term"]) - w * 55.0) < 1e-6
     assert float(bal.loc[4, "wildcard_score"]) - float(bal.loc[2, "wildcard_score"]) > 0
     assert float(gems.loc[4, "wildcard_score"]) == float(gems.loc[2, "wildcard_score"])
@@ -171,3 +174,19 @@ def test_blank_market_gw_gives_no_bonus():
     out = projections.add_wildcard_scores(market, gw_start=9, horizon_gws=2).set_index("id")
     assert float(out.loc[1, "wildcard_captain_share"]) == 0.5   # GW9 blank counts as not plausible
     assert float(out.loc[2, "wildcard_captain_share"]) == 0.5
+
+
+def test_shipped_score_is_xpts_plus_fixture_and_captaincy_terms_only():
+    # 2026-11-29: trend, upside and ownership are off in every shipped preset, so
+    # the score is weighted xPts + double-GW bonus + captaincy bonus, times the
+    # injury multiplier.
+    df = _twins()
+    df["wildcard_trend"] = 0.4
+    for name in config.CHIP_WILDCARD_PRESET_ORDER:
+        out = projections.add_wildcard_scores(df, gw_start=8, horizon_gws=2, preset=config.CHIP_WILDCARD_PRESETS[name])
+        assert (out["wildcard_trend_term"] == 0).all(), name
+        assert (out["wildcard_upside"] == 0).all(), name
+        assert (out["wildcard_ownership_term"] == 0).all(), name
+        rebuilt = ((out["wildcard_weighted_xpts"] + out["wildcard_future_dgw_bonus"] + out["wildcard_captaincy_bonus"])
+                   * out["wildcard_injury_mult"])
+        assert (rebuilt - out["wildcard_score"]).abs().max() < 0.01, name

@@ -160,21 +160,34 @@ def fill_bench(market, xi_df, mode, budget_left_m, max_per_team, team_counts, ge
 
     def rotation_gk():
         """Bench keeper: among the cheapest playing keepers (within
-        CHIP_BENCH_GK_ROTATION_PRICE_SLACK of the floor), the one who is at
-        home when the starting keeper is away over the horizon — a real
-        rotation pair, not a dead £4.0m body. Falls back to cheapest when no
-        fixture columns exist."""
+        CHIP_BENCH_GK_ROTATION_PRICE_SLACK of the floor), the best rotation
+        partner for the starting keeper. CHIP_BENCH_GK_MODE "xpts": the pair
+        with the highest sum over the horizon of the better keeper's xPts each
+        week. "home_away" (or no per-GW xPts in the market): the one who is at
+        home most often when the starter is away. Falls back to cheapest when
+        the market carries neither."""
         gks = remaining("GKP")
         if gks.empty:
             return None
         fx_cols = [c for c in market.columns if str(c).startswith("fixtures_gw")]
         xi_gk = market[market["id"].astype(int).isin(xi_ids) & (market["pos"] == "GKP")]
-        if not fx_cols or xi_gk.empty:
+        has_x = any(str(c).startswith("xpts_gw") for c in market.columns)
+        if xi_gk.empty or not (fx_cols or has_x):
             return cheapest("GKP")
-        xi_ha = _home_away(xi_gk.iloc[0], fx_cols)
         floor = float(gks["price_m"].min())
         slack = float(config.CHIP_BENCH_GK_ROTATION_PRICE_SLACK)
         cand = gks[gks["price_m"] <= floor + slack + 1e-9].copy()
+        x_cols = [c for c in market.columns if str(c).startswith("xpts_gw")]
+        if str(config.CHIP_BENCH_GK_MODE) == "xpts" and x_cols:
+            # What the pair is worth: each week the better keeper plays. Among
+            # equally useful partners the cheaper one, then the better scorer.
+            xi_x = pd.to_numeric(xi_gk.iloc[0][x_cols], errors="coerce").fillna(0.0).astype(float).values
+            cand_x = cand[x_cols].apply(pd.to_numeric, errors="coerce").fillna(0.0).astype(float).values
+            cand["_pair"] = [round(float(sum(max(a, b) for a, b in zip(row, xi_x))), 4) for row in cand_x]
+            cand = cand.sort_values(["_pair", "price_m", "chip_score"], ascending=[False, True, False], kind="mergesort")
+            row = _pick(cand.drop(columns=["_pair"]), counts, max_per_team, headroom("GKP"))
+            return row if row is not None else cheapest("GKP")
+        xi_ha = _home_away(xi_gk.iloc[0], fx_cols)
         cand["_rot"] = [sum(1 for a, b in zip(_home_away(r, fx_cols), xi_ha) if a == "H" and b == "A") for _, r in cand.iterrows()]
         cand = cand.sort_values(["_rot", "price_m", "chip_score"], ascending=[False, True, False], kind="mergesort")
         row = _pick(cand.drop(columns=["_rot"]), counts, max_per_team, headroom("GKP"))
