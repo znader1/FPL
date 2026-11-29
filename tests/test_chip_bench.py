@@ -121,7 +121,8 @@ def test_dc_mid_takes_best_available_p_dc_before_cheapest():
     assert not any("cheapest" in n for n in notes)
 
 
-def test_gk2_prefers_home_away_rotation_with_the_starting_keeper():
+def test_gk2_prefers_home_away_rotation_with_the_starting_keeper(monkeypatch):
+    monkeypatch.setattr(config, "CHIP_BENCH_GK_MODE", "home_away")
     # Two cheap playing keepers at the same price: 202 mirrors the XI keeper's
     # fixtures (no rotation value), 203 is home exactly when the XI keeper is
     # away. The bench slot must take 203 even though 202 scores the same.
@@ -139,3 +140,49 @@ def test_gk2_prefers_home_away_rotation_with_the_starting_keeper():
     m.loc[m["id"] == 203, "chip_score"] = 1.5
     bench, _ = chip_bench.fill_bench(m, xi, mode="roles", budget_left_m=20.0, max_per_team=3, team_counts={})
     assert int(bench.loc[bench["role"] == "gk2", "id"].iloc[0]) == 203
+
+
+def _gk_market_with_xpts():
+    m = _market()
+    xi_gk = pd.DataFrame([{"id": 1, "web_name": "GK1", "pos": "GKP", "team": 14}])
+    m = pd.concat([m, xi_gk.assign(price_m=5.0, chip_score=4.0, start_share=1.0, p_dc=0.0, p_clean_sheet=0.3,
+                                   status="a", injury_flag=False)], ignore_index=True)
+    m.loc[m["id"] == 203, "price_m"] = 4.0   # same price as 202, both playing
+    x_cols = ["xpts_gw8", "xpts_gw9", "xpts_gw10"]
+    for c in x_cols:
+        m[c] = 0.0
+    m.loc[m["id"] == 1, x_cols] = [4.0, 2.0, 4.0]
+    return m, x_cols
+
+
+def test_gk2_is_the_best_rotation_partner_on_projected_points():
+    # Same price. 202 is the better keeper on paper every week but never beats the
+    # starter; 203 is weaker overall but better than the starter in his bad week.
+    m, x_cols = _gk_market_with_xpts()
+    m.loc[m["id"] == 202, x_cols] = [3.5, 1.5, 3.5]   # pair value 4 + 2 + 4 = 10
+    m.loc[m["id"] == 203, x_cols] = [1.0, 3.5, 1.0]   # pair value 4 + 3.5 + 4 = 11.5
+    bench, _ = chip_bench.fill_bench(m, _xi(), mode="roles", budget_left_m=20.0, max_per_team=3, team_counts={})
+    assert int(bench.loc[bench["role"] == "gk2", "id"].iloc[0]) == 203
+
+
+def test_gk2_on_projected_points_ignores_home_away_strings():
+    # 203 is "home when the starter is away" every week, but 202 is the keeper who
+    # actually out-projects the starter: projected points win.
+    m, x_cols = _gk_market_with_xpts()
+    fx = ["fixtures_gw8", "fixtures_gw9", "fixtures_gw10"]
+    for c in fx:
+        m[c] = "A-X(D3)"
+    m.loc[m["id"] == 203, fx] = "H-X(D3)"
+    m.loc[m["id"] == 202, x_cols] = [3.0, 3.0, 3.0]   # pair value 4 + 3 + 4 = 11
+    m.loc[m["id"] == 203, x_cols] = [1.0, 1.0, 1.0]   # pair value 10
+    bench, _ = chip_bench.fill_bench(m, _xi(), mode="roles", budget_left_m=20.0, max_per_team=3, team_counts={})
+    assert int(bench.loc[bench["role"] == "gk2", "id"].iloc[0]) == 202
+
+
+def test_gk2_never_pays_more_than_the_price_slack_for_rotation():
+    m, x_cols = _gk_market_with_xpts()
+    m.loc[m["id"] == 203, "price_m"] = 4.0 + float(config.CHIP_BENCH_GK_ROTATION_PRICE_SLACK) + 0.1
+    m.loc[m["id"] == 203, x_cols] = [9.0, 9.0, 9.0]
+    m.loc[m["id"] == 202, x_cols] = [1.0, 1.0, 1.0]
+    bench, _ = chip_bench.fill_bench(m, _xi(), mode="roles", budget_left_m=20.0, max_per_team=3, team_counts={})
+    assert int(bench.loc[bench["role"] == "gk2", "id"].iloc[0]) == 202

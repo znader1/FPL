@@ -102,9 +102,9 @@ def _prepare_chip_market(elements_all, score_col, shape):
             # wildcard v2 optional inputs (availability gate, bench roles, caps, upside)
             "start_share", "p_dc", "p_clean_sheet", "injury_flag", "team_def_rank", "team_att_rank",
             "team_rated_matches", "ep_goals", "ep_assists", "ep_dc", "ep_saves"]
-    # Per-GW fixture strings ("H-EVE(D3)") feed the bench keeper's home/away rotation.
-    cols += [c for c in elements_all.columns if str(c).startswith("fixtures_gw")]
-    keep = [c for c in cols if c in elements_all.columns]
+    # Per-GW fixture strings ("H-EVE(D3)") and per-GW xPts feed the bench keeper's rotation value.
+    cols += [c for c in elements_all.columns if str(c).startswith(("fixtures_gw", "xpts_gw"))]
+    keep = [c for c in dict.fromkeys(cols) if c in elements_all.columns]   # a free hit's score_col is itself an xpts_gw column
     market = elements_all[keep].copy()
 
     # Injured / suspended / unavailable players never belong in a chip draft —
@@ -735,10 +735,23 @@ def build_chip_squad(
         preset_name = next(
             (k for k, v in (config.CHIP_WILDCARD_PRESETS or {}).items() if v is preset), None
         )
-        built = chip_draft.build_preset_squad(
-            market, dict(preset, name=preset_name), budget_m,
-            pinned_ids=pinned_ids, excluded_ids=excluded_ids,
-        )
+        # The preset's own shape first; with free formation every other legal
+        # shape is built too and the best objective wins (ties keep the earlier).
+        formations = [tuple(int(x) for x in preset["formation"])]
+        if config.CHIP_WILDCARD_FREE_FORMATION:
+            formations += [f for f in (tuple(int(x) for x in f) for f in config.CHIP_WILDCARD_FORMATIONS)
+                           if f not in formations]
+        built = None
+        for formation in formations:
+            cand = chip_draft.build_preset_squad(
+                market, dict(preset, name=preset_name, formation=formation), budget_m,
+                pinned_ids=pinned_ids, excluded_ids=excluded_ids,
+            )
+            cand["formation"] = list(formation)
+            if built is None or (cand.get("ok") and (
+                    not built.get("ok")
+                    or float(cand.get("objective_score_total") or 0.0) > float(built.get("objective_score_total") or 0.0))):
+                built = cand
         built["objective_score_col"] = score_col
         if built.get("ok") and built.get("squad_df") is not None:
             built["squad_df"] = built["squad_df"].rename(columns={"chip_score": "chip_score"})

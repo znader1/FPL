@@ -310,3 +310,23 @@ def test_non_elite_club_capped_at_two_while_elite_club_may_have_three():
     counts = b["squad_df"]["team"].value_counts()
     assert int(counts.get(10, 0)) <= 2
     assert int(counts.get(2, 0)) == 3
+
+
+def test_fixed_formation_is_the_default_and_reported():
+    assert config.CHIP_WILDCARD_FREE_FORMATION is False
+    for name in config.CHIP_WILDCARD_PRESET_ORDER:
+        b = _build(name)
+        assert b["ok"]
+        assert tuple(b["formation"]) == tuple(config.CHIP_WILDCARD_PRESETS[name]["formation"])
+
+
+def test_free_formation_is_legal_and_never_scores_below_the_fixed_shape(monkeypatch):
+    fixed = {name: _build(name) for name in config.CHIP_WILDCARD_PRESET_ORDER}
+    monkeypatch.setattr(config, "CHIP_WILDCARD_FREE_FORMATION", True)
+    for name in config.CHIP_WILDCARD_PRESET_ORDER:
+        free = _build(name)
+        assert free["ok"] and _legal(free["squad_df"])
+        d, m, f = free["formation"]
+        assert _xi(free)["pos"].value_counts().to_dict() == {"GKP": 1, "DEF": d, "MID": m, "FWD": f}
+        assert tuple(free["formation"]) in [tuple(x) for x in config.CHIP_WILDCARD_FORMATIONS]
+        assert free["objective_score_total"] >= fixed[name]["objective_score_total"]
