@@ -2507,6 +2507,7 @@ def league_h2h(
             logger.warning("h2h picks unavailable for %s GW%s: %s", eid, ev, e)
             picks = None
         hist = (picks or {}).get("entry_history") or {}
+        chip = normalize_chip_strategy((picks or {}).get("active_chip"))
         return picks, {
             "entry_id": eid,
             "entry_name": row.get("entry_name"),
@@ -2515,7 +2516,8 @@ def league_h2h(
             "total": row.get("total") if row.get("total") is not None else hist.get("total_points"),
             "event_points": hist.get("points"),
             "event_transfers_cost": hist.get("event_transfers_cost"),
-            "active_chip": (picks or {}).get("active_chip"),
+            # Canonical chip vocabulary (the frontend never maps FPL's names).
+            "active_chip": chip if chip != "none" else None,
             "has_picks": picks is not None,
         }
 

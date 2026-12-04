@@ -100,7 +100,7 @@ def test_route_compares_with_the_manager_above_by_default(client):
     body = res.json()
     assert sorted(calls) == [(5, 13), (7, 13)]
     assert body["event_id"] == 13 and body["xpts_event_id"] == 14 and body["xpts_source"] == "model"
-    assert body["opponent"]["entry_name"] == "Top" and body["opponent"]["active_chip"] == "3xc"
+    assert body["opponent"]["entry_name"] == "Top" and body["opponent"]["active_chip"] == "triple_captain" and body["me"]["active_chip"] is None
     assert body["gap"] == 20
     cmp = body["comparison"]
     assert [r["id"] for r in cmp["same"]] == [1]
