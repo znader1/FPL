@@ -10,6 +10,9 @@ six==1.16.0
 urllib3>=2.2.2
 tenacity>=8.2.0
 fastapi>=0.110.0
+# opentelemetry-api 1.46 changed get_logger()'s signature; fastapi 0.165's built-in
+# telemetry still calls the old one, so every request 500s. Drop once fastapi catches up.
+opentelemetry-api<1.46
 uvicorn>=0.27.0
 anthropic>=0.40.0
 python-dotenv>=1.0.0
