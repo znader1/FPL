@@ -145,6 +145,10 @@ Per-player, per-GW history: pre-deadline model/FPL state plus post-GW actuals, u
 - Missing data is `null`/`None`, never 0 (no sample, no rank yet, unreadable standings) — `eo_top10k` 0.0 means sampled and nobody owns him.
 - Field projection scores plain `xpts_gw{N}`, never the chip objective column.
 
+### Player pool (2026-12)
+
+`GET /players/pool?gw_start&horizon_gws` (user JWT, `src/player_pool.py`) returns every player with current price, status/news and per-GW xPts over the window (cap 8), from `get_projections_cached` + `player_knowledge.apply` like `/recommendations`. It feeds the frontend Fixture Planner's trial swaps. Missing xPts are `null`, never 0; a projection failure still lists everyone (`xpts_source: null`).
+
 ### Free transfers derivation
 
 `src/ft_tracker.resolve_free_transfers` is the one entry point (H2, 2026-10): a season walk over `/entry/{id}/history/` — +1 per GW, banked up to `FT_MAX` (5, `src/rules.py`), Wildcard/Free Hit weeks maintain the count, GW1 never banks. Only when that fetch fails does it fall back to the old single-GW heuristic (`event_transfers == 0` → 2, else 1). `/recommendations`, the chat context and the Chips tab all call it; never re-derive FT inline.
