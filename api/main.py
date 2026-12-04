@@ -23,7 +23,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from src import config, data_status, explainer, field_projection, fixture_difficulty, fpl_client, fpl_refresh_next_gw, ft_tracker, injury_prior, league as league_mod, league_strategy, live_history, manual_squad, optimizer, plan_merge, player_knowledge, projections, rank_model as rank_model_mod, recommender, refresh_status, seed_models, top10k_eo, transfer_planner, transforms
+from src import config, data_status, explainer, field_projection, fixture_difficulty, fpl_client, fpl_refresh_next_gw, ft_tracker, injury_prior, league as league_mod, league_h2h as league_h2h_mod, league_strategy, live_history, manual_squad, optimizer, plan_merge, player_knowledge, projections, rank_model as rank_model_mod, recommender, refresh_status, seed_models, top10k_eo, transfer_planner, transforms
 from src.auth import check_api_key, check_admin_key, require_user, authenticated_subject
 from src import auth, llm_usage
 from src.ratelimit import (
@@ -2429,6 +2429,118 @@ def league_strategy_post(
         out["projection_error"] = proj_error
     out["projection_horizon_gws"] = horizon_gws
     return JSONResponse(content=jsonable_encoder(out))
+
+
+@app.get("/league/h2h")
+def league_h2h(
+    entry_id=None, league_id=None, opponent_id=None, event_id=None,
+    api_key=None, x_api_key=Header(None), authorization=Header(None),
+):
+    """
+    Your squad against one mini-league rival, for one gameweek: who is in both
+    squads, who only one of you owns, captains, and the projected / live edge.
+
+    No LLM call. `opponent_id` defaults to the manager directly above you (the
+    leader if you lead). Returns the league's first standings page so the page
+    can offer anyone on it as the opponent.
+    """
+    err = check_api_key(x_api_key=x_api_key, authorization=authorization, api_key=api_key)
+    if err:
+        return err
+    entry = safe_int(entry_id)
+    lid = safe_int(league_id)
+    if entry is None or lid is None:
+        raise HTTPException(status_code=400, detail="entry_id and league_id required")
+
+    bootstrap = get_bootstrap_cached()
+    ev = safe_int(event_id) or _default_picks_event_id(bootstrap)
+    try:
+        standings = league_mod.fetch_league_standings(lid, max_entries=50)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"League standings unavailable: {e}")
+    entries = standings.get("entries") or []
+    opp = safe_int(opponent_id) or league_h2h_mod.default_opponent(entries, entry)
+    if opp is None or opp == entry:
+        raise HTTPException(status_code=400, detail="No opponent to compare with in this league")
+
+    # Next-GW xPts from the cached projection (same source as the squad view);
+    # FPL's ep_next only when the model is unavailable.
+    xpts_ev = _default_optimize_event_id(bootstrap)
+    xpts_by_id = {}
+    xpts_source = None
+    try:
+        # Same cache key and finished_gw_max as the squad view, so this rides its entry.
+        finished = [safe_int(e.get("id")) for e in bootstrap.get("events", []) if e.get("finished")]
+        proj = get_projections_cached(xpts_ev, 1, max([e for e in finished if e], default=None))
+        col = f"xpts_gw{xpts_ev}"
+        if proj is not None and not proj.empty and col in proj.columns:
+            for pid, x in zip(pd.to_numeric(proj["id"], errors="coerce"), pd.to_numeric(proj[col], errors="coerce")):
+                if pd.notna(pid) and pd.notna(x):
+                    xpts_by_id[int(pid)] = round(float(x), 2)
+            xpts_source = "model"
+    except Exception as e:
+        logger.warning("h2h projections unavailable: %s", e)
+    if not xpts_by_id:
+        for el in bootstrap.get("elements", []):
+            x = safe_float(el.get("ep_next"), default=None)
+            if el.get("id") is not None and x is not None:
+                xpts_by_id[int(el["id"])] = x
+        xpts_source = "fpl_ep_next" if xpts_by_id else None
+
+    pos_map = {safe_int(t.get("id")): t.get("singular_name_short") for t in bootstrap.get("element_types", [])}
+    team_map = {safe_int(t.get("id")): t.get("short_name") for t in bootstrap.get("teams", [])}
+    players = {
+        int(el["id"]): {
+            "name": el.get("web_name"),
+            "pos": pos_map.get(safe_int(el.get("element_type"))) or "",
+            "team": team_map.get(safe_int(el.get("team"))) or "",
+            "xpts": xpts_by_id.get(int(el["id"])),
+        }
+        for el in bootstrap.get("elements", []) if el.get("id") is not None
+    }
+
+    def side(eid):
+        row = next((e for e in entries if safe_int(e.get("entry_id")) == eid), None) or {}
+        try:
+            picks = fpl_client.get_entry_picks(eid, ev)
+        except Exception as e:
+            logger.warning("h2h picks unavailable for %s GW%s: %s", eid, ev, e)
+            picks = None
+        hist = (picks or {}).get("entry_history") or {}
+        return picks, {
+            "entry_id": eid,
+            "entry_name": row.get("entry_name"),
+            "player_name": row.get("player_name"),
+            "rank": row.get("rank"),
+            "total": row.get("total") if row.get("total") is not None else hist.get("total_points"),
+            "event_points": hist.get("points"),
+            "event_transfers_cost": hist.get("event_transfers_cost"),
+            "active_chip": (picks or {}).get("active_chip"),
+            "has_picks": picks is not None,
+        }
+
+    my_picks, me = side(entry)
+    their_picks, them = side(opp)
+    live = get_event_live_cached(ev)
+    live_points = {pid: safe_int(st.get("total_points")) for pid, st in live.items() if safe_int(st.get("total_points")) is not None}
+    comparison = None
+    if my_picks is not None and their_picks is not None:
+        comparison = league_h2h_mod.compare(my_picks.get("picks"), their_picks.get("picks"), players, live_points)
+    gap = None
+    if me["total"] is not None and them["total"] is not None:
+        gap = int(them["total"]) - int(me["total"])
+
+    return JSONResponse(content=jsonable_encoder({
+        "league": {"id": standings.get("league_id"), "name": standings.get("league_name")},
+        "event_id": ev,
+        "xpts_event_id": xpts_ev if xpts_source else None,
+        "xpts_source": xpts_source,
+        "standings": entries,
+        "me": me,
+        "opponent": them,
+        "gap": gap,
+        "comparison": comparison,
+    }))
 
 
 @app.post("/explain")
