@@ -23,7 +23,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from src import config, data_status, explainer, field_projection, fixture_difficulty, fpl_client, fpl_refresh_next_gw, ft_tracker, injury_prior, league as league_mod, league_h2h as league_h2h_mod, league_strategy, live_history, manual_squad, optimizer, plan_merge, player_knowledge, projections, rank_model as rank_model_mod, recommender, refresh_status, seed_models, top10k_eo, transfer_planner, transforms
+from src import config, data_status, explainer, field_projection, fixture_difficulty, fpl_client, fpl_refresh_next_gw, ft_tracker, injury_prior, league as league_mod, league_h2h as league_h2h_mod, league_strategy, live_history, manual_squad, optimizer, plan_merge, player_knowledge, player_pool as player_pool_mod, projections, rank_model as rank_model_mod, recommender, refresh_status, seed_models, top10k_eo, transfer_planner, transforms
 from src.auth import check_api_key, check_admin_key, require_user, authenticated_subject
 from src import auth, llm_usage
 from src.ratelimit import (
@@ -1818,6 +1818,39 @@ def fixtures_difficulty_get(
     if err:
         return err
     out = build_fixture_difficulty_payload(gw_start=gw_start, horizon_gws=horizon_gws)
+    return JSONResponse(content=jsonable_encoder(out))
+
+
+@app.get("/players/pool")
+def players_pool_get(
+    gw_start=None, horizon_gws=6,
+    api_key=None, x_api_key=Header(None), authorization=Header(None),
+):
+    """
+    Every player with price, status and per-GW xPts over the window: the list
+    the Fixture Planner's "swap" picker searches. Same projection and player
+    knowledge as /recommendations, so a swapped-in player's numbers compare
+    like for like with the squad's. No optimiser, no LLM.
+    """
+    err = check_api_key(x_api_key=x_api_key, authorization=authorization, api_key=api_key)
+    if err:
+        return err
+    bootstrap = get_bootstrap_cached()
+    start = safe_int(gw_start) or _default_optimize_event_id(bootstrap)
+    if start is None:
+        raise HTTPException(status_code=409, detail="No upcoming gameweek in bootstrap.")
+    horizon = max(1, min(int(safe_int(horizon_gws) or 6), 8))
+    last = _max_event_id(bootstrap) or 38
+    gws = [g for g in range(int(start), int(start) + horizon) if g <= last]
+    finished = [safe_int(e.get("id")) for e in bootstrap.get("events", []) if e.get("finished")]
+    try:
+        proj = get_projections_cached(int(start), len(gws) or 1, max([e for e in finished if e], default=None))
+        proj, _notes = player_knowledge.apply(proj, gws)
+    except Exception as e:
+        logger.warning("player pool projections unavailable: %s", e)
+        proj = None
+    out = player_pool_mod.build_player_pool(bootstrap, proj, gws)
+    out["xpts_source"] = "model" if proj is not None else None
     return JSONResponse(content=jsonable_encoder(out))
 
 
