@@ -173,6 +173,7 @@ def build_transfer_step(
     base_bench_records,
     eo_top10k=None,
     rank_model=None,
+    opponents=None,
 ):
     applied_count = max(0, int(applied_count or 0))
     moves = list(moves or [])
@@ -194,6 +195,7 @@ def build_transfer_step(
             "projected_points_with_captain": float(base_points),
             "starting_xi": base_starting_records,
             "bench": base_bench_records,
+            "h2h_conflicts": list((base_res or {}).get("h2h_conflicts") or []),
         }
 
     squad_after_df, apply_info = apply_transfer_moves_to_squad(
@@ -203,7 +205,8 @@ def build_transfer_step(
     res_after = None
     if apply_info.get("applied", 0) > 0:
         try:
-            res_after = optimizer.optimize_lineup(squad_after_df, proj_all, score_col=score_col)
+            res_after = optimizer.optimize_lineup(squad_after_df, proj_all, score_col=score_col,
+                                                  opponents=opponents)
         except Exception:
             res_after = None
 
@@ -222,6 +225,7 @@ def build_transfer_step(
             "projected_points_with_captain": float(base_points),
             "starting_xi": base_starting_records,
             "bench": base_bench_records,
+            "h2h_conflicts": list((base_res or {}).get("h2h_conflicts") or []),
         }
 
     step_points = float(res_after["projected_points_with_captain"])
@@ -250,4 +254,5 @@ def build_transfer_step(
         "projected_points_with_captain": float(step_points),
         "starting_xi": step_starting_records,
         "bench": step_bench_records,
+        "h2h_conflicts": list(res_after.get("h2h_conflicts") or []),
     }

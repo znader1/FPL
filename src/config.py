@@ -502,6 +502,13 @@ CHIP_WILDCARD_DEFAULT_HORIZON_GWS = 5  # [untested]
 # planner's TRANSFER_H2H_CONFLICT_PENALTY. Soft: a clearly better pick still
 # survives, and surviving pairs are reported as `h2h_conflicts`.
 CHIP_H2H_CONFLICT_PENALTY = 0.75  # [untested]
+# Same hedge for picking the starting eleven from your own fifteen
+# (optimizer.optimize_lineup; set by the user 2026-12-05 after ZN Pick started
+# Ajer against his own Haaland). Each own GK/DEF in the eleven facing an own
+# MID/FWD this GW costs this much when choosing between elevens: a close
+# alternative is preferred, a clearly better player still starts and the pair
+# is reported as `h2h_conflicts`. Never changes the reported points. 0 disables.
+LINEUP_H2H_CONFLICT_PENALTY = 0.75  # [untested] xPts per directly-opposed pair
 # Chip-draft availability: injured/suspended/unavailable never enter the
 # market (XI or bench); bench fodder additionally prefers players with at
 # least this many season minutes — cheap is fine, ghosts are not. Soft
