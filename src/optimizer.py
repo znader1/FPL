@@ -875,7 +875,7 @@ def merge_scores(squad_df, projections_df, score_col):
     return df
 
 
-def optimize_lineup(squad_df, projections_df, score_col, formations=None):
+def optimize_lineup(squad_df, projections_df, score_col, formations=None, opponents=None):
     """
     Pick best XI + bench order + captain/vice from an existing 15-man squad.
 
@@ -885,6 +885,10 @@ def optimize_lineup(squad_df, projections_df, score_col, formations=None):
       - bench: DataFrame (includes bench_order + xpts)
       - captain_player_id / vice_player_id
       - projected_points_with_captain
+      - h2h_conflicts: own GK/DEF ↔ attacker pairs that still meet (needs `opponents`)
+
+    `opponents` ({team_id: {opponent team ids this GW}}) switches on the
+    head-to-head hedge; see LINEUP_H2H_CONFLICT_PENALTY.
     """
     if squad_df is None or squad_df.empty:
         return None
@@ -900,21 +904,35 @@ def optimize_lineup(squad_df, projections_df, score_col, formations=None):
     if gk.empty:
         return None
 
+    # Head-to-head hedge (2026-12-05): own GK/DEF facing own attackers in the
+    # same GW cancel each other out (same mean, lower ceiling). With an
+    # `opponents` map, each such pair in the eleven costs
+    # LINEUP_H2H_CONFLICT_PENALTY when choosing between elevens; the reported
+    # points never include it. Without a map the legacy top-N pick is unchanged.
+    h2h_pen = float(config.LINEUP_H2H_CONFLICT_PENALTY or 0.0)
+    team_of = _lineup_team_map(df, projections_df) if (opponents and h2h_pen > 0) else {}
+    use_h2h = bool(team_of)
+
     best = None
+    best_adj = None
 
     for d, m, f in formations:
         if len(de) < d or len(mi) < m or len(fw) < f:
             continue
 
-        starting = pd.concat(
-            [
-                gk.head(1),
-                de.head(int(d)),
-                mi.head(int(m)),
-                fw.head(int(f)),
-            ],
-            ignore_index=True,
-        )
+        if use_h2h:
+            starting = _best_hedged_eleven(gk, de, mi, fw, int(d), int(m), int(f),
+                                           team_of, opponents, h2h_pen)
+        else:
+            starting = pd.concat(
+                [
+                    gk.head(1),
+                    de.head(int(d)),
+                    mi.head(int(m)),
+                    fw.head(int(f)),
+                ],
+                ignore_index=True,
+            )
         remaining = df[~df["player_id"].isin(starting["player_id"])].copy()
 
         start_sorted = starting.sort_values("xpts", ascending=False).reset_index(drop=True)
@@ -995,7 +1013,70 @@ def optimize_lineup(squad_df, projections_df, score_col, formations=None):
             "projected_points_with_captain": score,
         }
 
-        if best is None or res["projected_points_with_captain"] > best["projected_points_with_captain"]:
+        conflicts = _lineup_h2h_pairs(starting, team_of, opponents) if use_h2h else []
+        adj = score - h2h_pen * len(conflicts)
+        res["h2h_conflicts"] = conflicts
+
+        if best is None or adj > best_adj:
             best = res
+            best_adj = adj
 
     return best
+
+
+def _lineup_team_map(df, projections_df):
+    """{player_id: team_id} for the squad, from the squad frame or projections."""
+    out = {}
+    src = None
+    if "team" in df.columns:
+        src = df[["player_id", "team"]]
+    elif projections_df is not None and "team" in projections_df.columns and "id" in projections_df.columns:
+        src = projections_df[["id", "team"]].rename(columns={"id": "player_id"})
+    if src is None:
+        return out
+    for pid, team in zip(pd.to_numeric(src["player_id"], errors="coerce"), pd.to_numeric(src["team"], errors="coerce")):
+        if pd.notna(pid) and pd.notna(team):
+            out[int(pid)] = int(team)
+    return out
+
+
+def _lineup_h2h_pairs(starting, team_of, opponents):
+    """Own GK/DEF ↔ own MID/FWD pairs in `starting` (a frame or a list of
+    records) whose teams meet this GW."""
+    rows = starting.to_dict("records") if isinstance(starting, pd.DataFrame) else list(starting)
+    defensive = [r for r in rows if r.get("pos") in _H2H_DEFENSIVE_POS]
+    attackers = [r for r in rows if r.get("pos") not in _H2H_DEFENSIVE_POS]
+    pairs = []
+    for dr in defensive:
+        dt = team_of.get(int(dr["player_id"]))
+        opps = opponents.get(dt) or () if dt is not None else ()
+        for ar in attackers:
+            if team_of.get(int(ar["player_id"])) in opps:
+                pairs.append({
+                    "defender_id": int(dr["player_id"]),
+                    "defender": str(dr.get("web_name") or dr.get("name") or dr["player_id"]),
+                    "attacker_id": int(ar["player_id"]),
+                    "attacker": str(ar.get("web_name") or ar.get("name") or ar["player_id"]),
+                })
+    return pairs
+
+
+def _best_hedged_eleven(gk, de, mi, fw, d, m, f, team_of, opponents, h2h_pen):
+    """Exact search over one formation's elevens from a 15-man squad (at most
+    2 × C(5,d) × C(5,m) × C(3,f) ≤ 600): max Σxpts − pen × clashes. Ties keep
+    the plain top-N eleven (candidates are enumerated best-first)."""
+    from itertools import combinations, product
+
+    def opts(frame, n):
+        recs = frame.to_dict("records")  # already sorted by xpts desc
+        return list(combinations(recs, n))
+
+    best_rows, best_val = None, None
+    for g, ds, ms, fs in product(opts(gk, 1), opts(de, d), opts(mi, m), opts(fw, f)):
+        rows = list(g) + list(ds) + list(ms) + list(fs)
+        total = sum(float(r["xpts"]) for r in rows)
+        n = len(_lineup_h2h_pairs(rows, team_of, opponents))
+        val = total - h2h_pen * n
+        if best_val is None or val > best_val + 1e-9:
+            best_rows, best_val = rows, val
+    return pd.DataFrame(best_rows).reset_index(drop=True)

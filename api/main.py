@@ -1426,9 +1426,23 @@ def build_recommendations(payload):
     elif chip_strategy == "wildcard" and wildcard_play_event_id is not None:
         chip_info["reason"] = f"Wildcard is planned from GW{int(wildcard_play_event_id)} and is not yet active for GW{int(optimize_event_id)}."
 
+    # Head-to-head hedge for the eleven: which team faces which in the GW being
+    # optimised, so the lineup avoids own GK/DEF vs own attackers when a close
+    # alternative exists. Fail-soft — no map, no penalty.
+    lineup_opponents = None
+    try:
+        _by_team = transforms.fixtures_by_team_for_gw(get_fixtures_cached(), int(optimize_event_id))
+        lineup_opponents = {
+            int(t): {int(it["opp"]) for it in lst if it.get("opp") is not None}
+            for t, lst in _by_team.items()
+        } or None
+    except Exception as e:  # noqa: BLE001
+        logger.warning("lineup opponents map unavailable: %s", e)
+
     ts = time.perf_counter()
     try:
-        res = optimizer.optimize_lineup(lineup_squad_df, proj_all, score_col=score_col)
+        res = optimizer.optimize_lineup(lineup_squad_df, proj_all, score_col=score_col,
+                                        opponents=lineup_opponents)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Optimize failed: {e}")
     if not res:
@@ -1559,6 +1573,7 @@ def build_recommendations(payload):
         "projected_points_with_captain": float(res["projected_points_with_captain"]),
         "starting_xi": starting_records,
         "bench": bench_records,
+        "h2h_conflicts": list(res.get("h2h_conflicts") or []),
         "position_panels": position_panels,
         "active_chip": ctx.get("myteam", {}).get("active_chip"),
         "pre_first_deadline": bool(pre_first_deadline),
@@ -1700,6 +1715,7 @@ def build_recommendations(payload):
         base_bench_records=bench_records,
         eo_top10k=eo_top10k,
         rank_model=rank_model,
+        opponents=lineup_opponents,
     )
     if moves:
         for idx in range(0, len(moves) + 1):
